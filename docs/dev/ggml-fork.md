@@ -1,5 +1,10 @@
 # The HOT-ggml fork
 
+> **PersonalDJ fork (`biali/HOT-Step-CPP`, branch `personaldj`):** `engine/ggml` points at
+> [`biali/HOT-ggml`](https://github.com/biali/HOT-ggml), branch `personaldj`: HOT-ggml's `hot-step-neutral`
+> merged with ServeurpersoCom's ggml `cc5df49a` (ggml 0.27), the ggml upstream acestep.cpp `de858d8` pins.
+> The Metal backend there is still HOT-ggml's. See `engine/UPSTREAM_SYNC`.
+
 `engine/ggml` is a submodule pinned to the `hot-step-neutral` branch of **HOT-ggml**, a fork of
 [ggml-org/ggml](https://github.com/ggml-org/ggml); `.gitmodules` holds the fork's URL and the
 branch name. The branch is a ggml-org release plus HOT-Step's ggml changes as commits, with the

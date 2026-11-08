@@ -3,5 +3,5 @@
 	url = https://github.com/steinbergmedia/vst3sdk.git
 [submodule "engine/ggml"]
 	path = engine/ggml
-	url = https://github.com/scragnog/HOT-ggml.git
-	branch = hot-step-neutral
+	url = https://github.com/biali/HOT-ggml.git
+	branch = personaldj
