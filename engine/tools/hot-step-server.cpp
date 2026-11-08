@@ -537,13 +537,15 @@ static std::condition_variable cv_log;
 static std::string             log_ring[LOG_RING_SIZE];
 static uint64_t                log_seq = 0;
 
-static int g_real_stderr_fd = -1;
-static int g_pipe_read_fd   = -1;
+static int         g_real_stderr_fd = -1;
+static int         g_pipe_read_fd   = -1;
+static std::thread g_log_reader;
 
 static void setup_log_capture() {
     g_real_stderr_fd = fd_dup(STDERR_FILENO);
     int pipefd[2];
     if (fd_pipe(pipefd) != 0) {
+        fd_close(g_real_stderr_fd);
         g_real_stderr_fd = -1;
         return;
     }
@@ -582,38 +584,37 @@ static void log_reader_main() {
     fd_close(g_pipe_read_fd);
 }
 
-static void teardown_log_capture() {
+// Restore stderr and drain the reader before the pipe dies with the process.
+// Idempotent: the destructor and the exit hook both land here, either order.
+// The loaders abort with exit() on a fatal error, which skips destructors, so
+// without the atexit hook the message explaining the failure died in the pipe.
+static void log_capture_stop() {
     if (g_real_stderr_fd < 0) {
         return;
     }
     fflush(stderr);
+    // the restore drops the last write end, so the reader reads EOF and returns
     fd_dup2(g_real_stderr_fd, STDERR_FILENO);
-    // g_real_stderr_fd stays open: the reader thread writes to it
+    cv_log.notify_all();
+    if (g_log_reader.joinable()) {
+        g_log_reader.join();
+    }
+    fd_close(g_real_stderr_fd);
+    g_real_stderr_fd = -1;
 }
 
-// RAII: captures stderr on construction, restores + joins reader on destruction.
-// safe on any exit path (early arg errors, model load failures, normal shutdown).
+// RAII: captures stderr on construction, restores + joins reader on destruction
+// or at exit(), whichever comes first.
 struct LogCapture {
-    std::thread reader;
-
     LogCapture() {
         setup_log_capture();
-        reader = std::thread(log_reader_main);
-    }
-
-    ~LogCapture() {
-        teardown_log_capture();
-        cv_log.notify_all();
-        if (reader.joinable()) {
-            reader.join();
-        }
-
-        // reader is done draining the pipe, safe to close
         if (g_real_stderr_fd >= 0) {
-            fd_close(g_real_stderr_fd);
-            g_real_stderr_fd = -1;
+            g_log_reader = std::thread(log_reader_main);
+            atexit(log_capture_stop);
         }
     }
+
+    ~LogCapture() { log_capture_stop(); }
 };
 
 // GET /logs: SSE stream of stderr lines.
@@ -832,6 +833,11 @@ static void parse_server_fields(const char * json, ServerFields * sf) {
     }
     // Solver / scheduler / guidance
     if ((v = yyjson_obj_get(obj, "infer_method")) && yyjson_is_str(v)) {
+        sf->solver_name = yyjson_get_str(v);
+    }
+    // PersonalDJ: upstream acestep.cpp names the solver "solver"; honour it when
+    // infer_method is absent so clients written for upstream keep their choice.
+    else if ((v = yyjson_obj_get(obj, "solver")) && yyjson_is_str(v) && yyjson_get_len(v) > 0) {
         sf->solver_name = yyjson_get_str(v);
     }
     if ((v = yyjson_obj_get(obj, "scheduler")) && yyjson_is_str(v)) {
@@ -3121,7 +3127,7 @@ static void handle_props(const httplib::Request &, httplib::Response & res) {
     yyjson_mut_obj_add_val(doc, presets, "sft", sft);
 
     // serialize
-    yyjson_write_flag flags = YYJSON_WRITE_PRETTY | YYJSON_WRITE_PRETTY_TWO_SPACES | YYJSON_WRITE_FP_TO_FIXED(2);
+    yyjson_write_flag flags = YYJSON_WRITE_PRETTY | YYJSON_WRITE_PRETTY_TWO_SPACES | YYJSON_WRITE_FP_TO_FLOAT;
     char *            json  = yyjson_mut_write(doc, flags, NULL);
     yyjson_mut_doc_free(doc);
     res.set_content(json, "application/json");
@@ -5240,8 +5246,12 @@ int main(int argc, char ** argv) {
             have_understand ? " /understand" : "");
     fprintf(stderr, "[Server] Models: %zu LM, %zu Text-Enc, %zu DiT, %zu VAE, %zu Adapter\n", g_registry.lm.size(),
             g_registry.text_enc.size(), g_registry.dit.size(), g_registry.vae.size(), g_registry.adapters.size());
+    // A failed bind must reach the caller: a supervisor that reads only the
+    // exit code would otherwise believe the daemon is up.
+    int exit_code = 0;
     if (!svr.listen(host, port)) {
         fprintf(stderr, "[Server] FATAL: cannot bind %s:%d\n", host, port);
+        exit_code = 1;
     }
 
     // stop worker thread (finishes current job, discards pending)
@@ -5258,5 +5268,5 @@ int main(int argc, char ** argv) {
     store_free(g_store);
     fprintf(stderr, "[Server] Done\n");
 
-    return 0;
+    return exit_code;
 }

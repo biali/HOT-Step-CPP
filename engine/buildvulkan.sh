@@ -14,4 +14,4 @@ mkdir build
 cd build
 
 cmake .. -DGGML_VULKAN=ON
-cmake --build . --config Release -j "$(nproc)"
+cmake --build . --config Release -j "$(getconf _NPROCESSORS_ONLN)"

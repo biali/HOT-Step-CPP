@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.21)
+cmake_minimum_required(VERSION 3.21...3.28)
 project(acestep-ggml LANGUAGES C CXX)
 
 # CI cache generation: 2 (2026-07-16). This file is hashed into the GitHub
@@ -135,7 +135,7 @@ if(HOT_STEP_DISABLE_FA)
     message(STATUS "[HOT-Step] Flash attention DISABLED (HOT_STEP_DISABLE_FA)")
 endif()
 
-# ggml as subdirectory, inherits GGML_CUDA, GGML_METAL, etc. from cmake flags
+# ggml from GGML_SOURCE_DIR (the submodule by default), inherits GGML_CUDA, GGML_METAL, etc. from cmake flags
 # CUDA graphs default on: standalone ggml ships them off. Overridable with
 # -DGGML_CUDA_GRAPHS=OFF or at runtime with GGML_CUDA_DISABLE_GRAPHS=1.
 if(NOT DEFINED GGML_CUDA_GRAPHS)
@@ -148,12 +148,13 @@ endif()
 # fails much later, at ace-train's link step, so refuse it here. The usual
 # cause is a submodule URL cached from before the fork: `git submodule sync
 # -- engine/ggml` then `git submodule update --init engine/ggml` fixes it.
-file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/ggml/include/ggml.h" _hs_fa_train REGEX "GGML_OP_FLASH_ATTN_TRAIN,")
+set(GGML_SOURCE_DIR "${CMAKE_SOURCE_DIR}/ggml" CACHE PATH "ggml source tree")
+file(STRINGS "${GGML_SOURCE_DIR}/include/ggml.h" _hs_fa_train REGEX "GGML_OP_FLASH_ATTN_TRAIN,")
 if(NOT _hs_fa_train)
     message(FATAL_ERROR "[HOT-Step] engine/ggml is not the HOT-ggml fork (no GGML_OP_FLASH_ATTN_TRAIN in ggml.h). Run: git submodule sync -- engine/ggml && git submodule update --init engine/ggml")
 endif()
 
-add_subdirectory(ggml)
+add_subdirectory(${GGML_SOURCE_DIR} ggml)
 
 # cpp-httplib (HTTP server library, used by ace-server)
 add_subdirectory(vendor/cpp-httplib)
@@ -166,7 +167,7 @@ macro(link_ggml_backends target)
         ${CMAKE_CURRENT_BINARY_DIR}
     )
     target_include_directories(${target} SYSTEM PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}/ggml/include
+        ${GGML_SOURCE_DIR}/include
     )
     if(MSVC)
         target_compile_options(${target} PRIVATE /W4 /wd4100 /wd4505)

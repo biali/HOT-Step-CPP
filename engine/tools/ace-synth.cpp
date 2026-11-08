@@ -335,6 +335,8 @@ static void usage(const char * prog) {
             "  --models <dir>          Directory of GGUF model files\n"
             "  --request <json...>     One or more request JSONs (from ace-lm --request)\n\n"
             "Optional:\n"
+            "  --device <name>         Compute device: CUDA0, Vulkan0, MTL0, CPU...\n"
+            "                          (default: best available)\n"
             "  --adapters <dir>        Directory of adapter files (enables JSON adapter field)\n"
             "  --src-audio <file>      Source audio (WAV or MP3)\n"
             "  --ref-audio <file>      Timbre reference audio (WAV or MP3)\n\n"
@@ -403,6 +405,7 @@ int main(int argc, char ** argv) {
     const char *              src_audio_path = NULL;
     const char *              ref_audio_path = NULL;
     const char *              dump_dir       = NULL;
+    const char *              device         = NULL;
     bool                      use_fa         = true;
     bool                      use_batch_cfg  = true;
     bool                      clamp_fp16     = false;
@@ -419,6 +422,8 @@ int main(int argc, char ** argv) {
             }
         } else if (!strcmp(argv[i], "--models") && i + 1 < argc) {
             models_dir = argv[++i];
+        } else if (!strcmp(argv[i], "--device") && i + 1 < argc) {
+            device = argv[++i];
         } else if (!strcmp(argv[i], "--adapters") && i + 1 < argc) {
             adapters_dir = argv[++i];
         } else if (!strcmp(argv[i], "--src-audio") && i + 1 < argc) {
@@ -445,19 +450,20 @@ int main(int argc, char ** argv) {
             usage(argv[0]);
             return 0;
         } else {
-            fprintf(stderr, "Unknown option: %s\n", argv[i]);
             usage(argv[0]);
             return 1;
         }
     }
 
     if (!models_dir) {
-        fprintf(stderr, "[CLI] ERROR: --models required\n");
         usage(argv[0]);
         return 1;
     }
     if (request_paths.empty()) {
-        fprintf(stderr, "[CLI] ERROR: --request required\n");
+        usage(argv[0]);
+        return 1;
+    }
+    if (device && !backend_set_device(device)) {
         usage(argv[0]);
         return 1;
     }

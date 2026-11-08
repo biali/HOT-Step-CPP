@@ -494,8 +494,9 @@ static bool dit_ggml_load(DiTGGML *    m,
 
     if (!cfg.n_layers || !cfg.hidden_size || !cfg.intermediate_size || !cfg.n_heads || !cfg.n_kv_heads ||
         !cfg.head_dim || !cfg.in_channels || !cfg.out_channels || !cfg.patch_size || !cfg.sliding_window ||
-        cfg.rope_theta <= 0.0f || cfg.rms_norm_eps <= 0.0f) {
-        fprintf(stderr, "[Load] FATAL: incomplete DiT config in %s\n", path);
+        cfg.rope_theta <= 0.0f || cfg.rms_norm_eps <= 0.0f ||
+        (uint32_t) cfg.n_layers > (uint32_t) DIT_GGML_MAX_LAYERS) {
+        fprintf(stderr, "[Load] FATAL: invalid DiT config in %s\n", path);
         if (is_st) { st_multi_close(&sm); } else { gf_close(&gf); }
         return false;
     }
@@ -950,8 +951,9 @@ static bool dit_ggml_load_config(DiTGGMLConfig * cfg, const char * path) {
 
     if (!cfg->n_layers || !cfg->hidden_size || !cfg->intermediate_size || !cfg->n_heads || !cfg->n_kv_heads ||
         !cfg->head_dim || !cfg->in_channels || !cfg->out_channels || !cfg->patch_size || !cfg->sliding_window ||
-        cfg->rope_theta <= 0.0f || cfg->rms_norm_eps <= 0.0f) {
-        fprintf(stderr, "[Load] FATAL: incomplete DiT config in %s\n", path);
+        cfg->rope_theta <= 0.0f || cfg->rms_norm_eps <= 0.0f ||
+        (uint32_t) cfg->n_layers > (uint32_t) DIT_GGML_MAX_LAYERS) {
+        fprintf(stderr, "[Load] FATAL: invalid DiT config in %s\n", path);
         return false;
     }
     return true;
