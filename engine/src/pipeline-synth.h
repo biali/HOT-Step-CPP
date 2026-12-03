@@ -107,6 +107,11 @@ int ace_synth_job_run_lrc(AceSynth *    ctx,
                           std::string * lrc_out,
                           int           batch_n);
 
+// Word timestamps of each take as a JSON array string
+// ([{"word","start","end","line"},..]), computed with the LRC above while the
+// DiT was held. words_out[batch_n] gets "" for a take that was not aligned.
+void ace_synth_job_words(const AceSynthJob * job, std::string * words_out, int batch_n);
+
 void ace_synth_job_free(AceSynthJob * job);
 
 void ace_audio_free(AceAudio * audio);

@@ -28,6 +28,8 @@
 // audio_out[sum_g(groups[g].size())]: pre-allocated slots filled by phase 2.
 //   On error, slots completed before the failure keep their audio; the rest
 //   are left at {NULL, 0, 0}. Caller owns ace_audio_free.
+// words_out[sum_g(groups[g].size())]: optional per-track word timestamps JSON
+//   (see ace_synth_job_words), "" when a track was not aligned.
 // latents_out: optional capture of one post-DiT latent per generated track,
 //   indexed identically to audio_out. Each entry is [T_track * 64] f32 time-major,
 //   T_track = entry.size() / 64. Pass NULL to skip the capture.
@@ -46,7 +48,8 @@ static int synth_batch_run(AceSynth *                             ctx,
                            std::string *                          lrc_out = nullptr,
                            std::vector<std::vector<float>> *      latents_out = nullptr,
                            bool (*cancel)(void *)                             = nullptr,
-                           void * cancel_data                                 = nullptr) {
+                           void * cancel_data                                 = nullptr,
+                           std::string *                          words_out   = nullptr) {
     const int                  n_groups = (int) groups.size();
     std::vector<AceSynthJob *> jobs(n_groups, nullptr);
     std::vector<int>           audio_off(n_groups, 0);
@@ -110,6 +113,9 @@ static int synth_batch_run(AceSynth *                             ctx,
         // Phase 3: LRC — copy pre-computed alignment (no DiT acquisition)
         if (lrc_out && groups[g][0].get_lrc) {
             ace_synth_job_run_lrc(ctx, jobs[g], lrc_out + audio_off[g], gn);
+        }
+        if (words_out && groups[g][0].get_lrc) {
+            ace_synth_job_words(jobs[g], words_out + audio_off[g], gn);
         }
 
         ace_synth_job_free(jobs[g]);

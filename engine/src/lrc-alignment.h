@@ -444,9 +444,10 @@ static std::string format_lrc_time(float seconds) {
 // ====================== MAIN ENTRY POINT ======================
 
 struct LrcResult {
-    std::string lrc_text;
-    bool        success;
-    std::string error;
+    std::string                 lrc_text;
+    bool                        success;
+    std::string                 error;
+    std::vector<TokenTimestamp> tokens;  // every lyric token's time (for word timestamps)
 };
 
 // Full LRC alignment pipeline:
@@ -493,6 +494,7 @@ static LrcResult lrc_align(
 
     // Step 3: Group into sentences
     auto sent_stamps = sentence_timestamps(tok_stamps);
+    result.tokens    = tok_stamps;
 
     if (sent_stamps.empty()) {
         result.error   = "No sentences found";

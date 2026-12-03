@@ -369,6 +369,10 @@ struct Job {
     std::string       result_body;
     std::string       result_mime;
     std::string       result_lrc;   // LRC timestamp text (base64), empty if not generated
+    // Word timestamps per track (get_lrc): a pre-built JSON array with one entry
+    // per track, each an array of {"word","start","end","line"} or null when that
+    // track was not aligned. Emitted as "words" in the status JSON; empty otherwise.
+    std::string       result_words;
     std::vector<float> result_latent; // post-DiT latent [T*64] float32, empty if not captured
     // MM3 Plank: the AR stage's output codes, serialised (see mm3-job.h for the
     // layout). Only populated when the /mm3/synth request set get_ar_codes;
@@ -1830,6 +1834,7 @@ static void synth_worker(std::shared_ptr<Job>    job,
 
     // Two-phase run (+ optional Phase 3 LRC).
     std::vector<std::string> lrc_results(total_alloc);
+    std::vector<std::string> word_results(total_alloc);
     std::vector<std::vector<float>> captured_latents;
     const int rc = synth_batch_run(ctx, groups,
                                    src_interleaved, src_len,
@@ -1839,7 +1844,8 @@ static void synth_worker(std::shared_ptr<Job>    job,
                                    audio.data(),
                                    lrc_results.data(),
                                    &captured_latents,
-                                   server_cancel_job, (void *) &job->cancel);
+                                   server_cancel_job, (void *) &job->cancel,
+                                   word_results.data());
     ace_synth_free(ctx);
     free(src_interleaved);
     free(src_latents);
@@ -1851,6 +1857,20 @@ static void synth_worker(std::shared_ptr<Job>    job,
         job->result_latent = std::move(captured_latents[0]);
         fprintf(stderr, "[Server] Latent captured: T=%zu (%.1fs @ 25Hz)\n",
                 job->result_latent.size() / 64, (float)(job->result_latent.size() / 64) / 25.0f);
+    }
+
+    // Word timestamps for every track, in track order (null for a track not aligned)
+    bool any_words = false;
+    for (const auto & w : word_results) {
+        any_words = any_words || !w.empty();
+    }
+    if (any_words) {
+        std::string words = "[";
+        for (size_t i = 0; i < word_results.size(); i++) {
+            words += (i ? "," : "");
+            words += word_results[i].empty() ? std::string("null") : word_results[i];
+        }
+        job->result_words = words + "]";
     }
 
     // Store LRC for the first track (used by the Node server)
@@ -3662,7 +3682,7 @@ int main(int argc, char ** argv) {
         // once status != running, same convention as result_body/result_mime.
         std::string body = phase_buf;
         if (!job->result_end_reason.empty() || !job->result_stage_end_reasons.empty() || !job->result_abc.empty() ||
-            !job->result_tracks.empty()) {
+            !job->result_tracks.empty() || !job->result_words.empty()) {
             body.pop_back();  // drop the closing '}'
             if (!job->result_end_reason.empty()) {
                 body += ",\"end_reason\":\"" + job->result_end_reason + "\"";
@@ -3672,6 +3692,9 @@ int main(int argc, char ** argv) {
             }
             if (!job->result_tracks.empty()) {
                 body += ",\"tracks\":" + job->result_tracks;
+            }
+            if (!job->result_words.empty()) {
+                body += ",\"words\":" + job->result_words;
             }
             if (!job->result_abc.empty()) {
                 // ABC is free text (quotes, backslashes, newlines) — let

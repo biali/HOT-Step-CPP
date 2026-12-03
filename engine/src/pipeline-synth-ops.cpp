@@ -548,6 +548,16 @@ int ops_encode_text(const AceSynth * ctx, const AceRequest * reqs, int batch_n, 
             int  S_text    = (int) text_ids.size();
             int  S_lyric   = (int) lyric_ids.size();
 
+            // Every take whose lyric prompt equals batch 0's is aligned with
+            // batch 0's lyric tokens (the takes of one request differ only by seed).
+            if (reqs[0].get_lrc) {
+                if (b == 0) {
+                    s.lrc_take_ok.assign(batch_n, 0);
+                    s.lrc_lyric_str = lyric_str;
+                }
+                s.lrc_take_ok[b] = (char) (lyric_str == s.lrc_lyric_str);
+            }
+
             // Capture lyric token IDs for LRC alignment (batch 0 only)
             if (b == 0 && reqs[0].get_lrc) {
                 s.get_lrc         = true;

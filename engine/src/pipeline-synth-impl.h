@@ -148,6 +148,9 @@ struct SynthState {
 
     // LRC results (computed inline during ops_dit_generate while DiT is held)
     std::vector<std::string> lrc_results;         // per-batch LRC text (empty if not computed)
+    std::vector<std::string> word_results;        // per-batch word timestamps JSON (empty if not computed)
+    std::vector<char>        lrc_take_ok;         // per-batch: lyric prompt equals batch 0's (alignable)
+    std::string              lrc_lyric_str;       // batch 0's lyric prompt
     bool                     lrc_done = false;    // true after ops_lrc_extract ran
 
     // debug / timing

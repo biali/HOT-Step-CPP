@@ -18,6 +18,7 @@
 #include "alignment-config.h"
 #include "dit-alignment-graph.h"
 #include "lrc-alignment.h"
+#include "lrc-words.h"
 
 #include <cctype>
 #include <cmath>
@@ -905,10 +906,72 @@ int ace_synth_job_run_vae(AceSynth *    ctx,
 
 // ── LRC core: run alignment with an already-held DiT ─────────────────────
 // Called from ops_dit_generate while the DiT is still in scope, so no
-// redundant acquire/merge. Results stored in s.lrc_results[].
+// redundant acquire/merge. Results stored in s.lrc_results[] and
+// s.word_results[]: each take is aligned on its own latent (one partial DiT
+// pass per take); a take whose lyrics differ from batch 0's is left empty.
+
+// Align one take; fills lrc_text / words_json and returns 0, or -1 when its
+// attention could not be read.
+static int lrc_align_take(DiTGGML * dit, const AlignmentConfig & align_cfg, const SynthState & s, int b,
+                          std::string & lrc_text, std::string & words_json) {
+    const int    pure_n = s.lyric_end_idx - s.lyric_start_idx;
+    const int    enc_S  = (b < (int) s.per_enc_S.size()) ? s.per_enc_S[b] : s.enc_S;  // real tokens, no padding
+    const size_t batch_n = s.output.size() / ((size_t) s.Oc * s.T);
+    const size_t H_cond  = s.enc_hidden.size() / ((size_t) s.max_enc_S * batch_n);  // [H_cond, max_enc_S, N]
+    const int    align_steps = 8;
+
+    std::vector<float> scores((size_t) align_cfg.total_heads * enc_S * s.S);
+    int rc = dit_alignment_extract(
+        dit, align_cfg,
+        s.output.data() + (size_t) b * s.Oc * s.T,
+        s.context.data() + (size_t) b * s.T * s.ctx_ch,
+        s.enc_hidden.data() + (size_t) b * s.max_enc_S * H_cond,
+        s.T, s.S, enc_S,
+        align_steps,
+        scores.data());
+    if (rc != 0) {
+        return -1;
+    }
+
+    // Transpose scores from GGML column-major [enc_S, S] to C row-major [pure_n, S]
+    std::vector<float> sliced_scores((size_t) align_cfg.total_heads * pure_n * s.S);
+    for (int h = 0; h < align_cfg.total_heads; h++) {
+        const float * src = scores.data() + (size_t) h * enc_S * s.S;
+        float *       dst = sliced_scores.data() + (size_t) h * pure_n * s.S;
+        for (int t = 0; t < pure_n; t++) {
+            int enc_idx = s.lyric_start_idx + t;
+            for (int f = 0; f < s.S; f++) {
+                dst[t * s.S + f] = src[f * enc_S + enc_idx];
+            }
+        }
+    }
+
+    // Build pure lyric token IDs and texts
+    std::vector<int> pure_ids(s.lyric_token_ids.begin() + s.lyric_start_idx,
+                               s.lyric_token_ids.begin() + s.lyric_end_idx);
+
+    LrcResult result = lrc_align(
+        sliced_scores.data(),
+        align_cfg.total_heads, pure_n, s.S,
+        pure_ids, s.lyric_token_texts,
+        s.duration,
+        2.0f,  // violence_level
+        1);    // medfilt_width
+
+    if (result.success && !result.lrc_text.empty()) {
+        lrc_text   = result.lrc_text;
+        words_json = lrc_words_json(lrc_word_timestamps(result.tokens));
+    } else {
+        fprintf(stderr, "[LRC] Take %d alignment %s: %s\n", b,
+                result.success ? "empty" : "failed", result.error.c_str());
+    }
+    return 0;
+}
+
 int ops_lrc_extract(const AceSynth * ctx, DiTGGML * dit, int batch_n, SynthState & s) {
     s.lrc_done = true;
     s.lrc_results.assign(batch_n, std::string());
+    s.word_results.assign(batch_n, std::string());
 
     if (!s.get_lrc) {
         fprintf(stderr, "[LRC] Skipped: get_lrc=false\n");
@@ -936,66 +999,21 @@ int ops_lrc_extract(const AceSynth * ctx, DiTGGML * dit, int batch_n, SynthState
     bool saved_fa = dit->use_flash_attn;
     dit->use_flash_attn = false;
 
-    // Extract attention scores (batch 0 only — LRC is per-song, not per-variation)
-    int total_scores = align_cfg.total_heads * s.enc_S * s.S;
-    std::vector<float> scores(total_scores);
-
-    const int align_steps = 8;
-
-    int rc = dit_alignment_extract(
-        dit, align_cfg,
-        s.output.data(),
-        s.context.data(),
-        s.enc_hidden.data(),
-        s.T, s.S, s.enc_S,
-        align_steps,
-        scores.data());
+    int aligned = 0;
+    for (int b = 0; b < batch_n; b++) {
+        if (b >= (int) s.lrc_take_ok.size() || !s.lrc_take_ok[b]) {
+            fprintf(stderr, "[LRC] Take %d skipped: its lyrics differ from take 0's\n", b);
+            continue;
+        }
+        if (lrc_align_take(dit, align_cfg, s, b, s.lrc_results[b], s.word_results[b]) != 0) {
+            fprintf(stderr, "[LRC] WARNING: alignment extraction failed for take %d\n", b);
+            continue;
+        }
+        aligned += !s.lrc_results[b].empty();
+    }
 
     dit->use_flash_attn = saved_fa;
-
-    if (rc != 0) {
-        fprintf(stderr, "[LRC] WARNING: alignment extraction failed\n");
-        return 0;
-    }
-
-    // Transpose scores from GGML column-major [enc_S, S] to C row-major [pure_n, S]
-    std::vector<float> sliced_scores(align_cfg.total_heads * pure_n * s.S);
-    for (int h = 0; h < align_cfg.total_heads; h++) {
-        const float * src = scores.data() + h * s.enc_S * s.S;
-        float *       dst = sliced_scores.data() + h * pure_n * s.S;
-        for (int t = 0; t < pure_n; t++) {
-            int enc_idx = s.lyric_start_idx + t;
-            for (int f = 0; f < s.S; f++) {
-                dst[t * s.S + f] = src[f * s.enc_S + enc_idx];
-            }
-        }
-    }
-
-    // Build pure lyric token IDs and texts
-    std::vector<int> pure_ids(s.lyric_token_ids.begin() + s.lyric_start_idx,
-                               s.lyric_token_ids.begin() + s.lyric_end_idx);
-
-    // Run LRC alignment
-    LrcResult result = lrc_align(
-        sliced_scores.data(),
-        align_cfg.total_heads, pure_n, s.S,
-        pure_ids, s.lyric_token_texts,
-        s.duration,
-        2.0f,  // violence_level
-        1);    // medfilt_width
-
-    if (result.success && !result.lrc_text.empty()) {
-        for (int b = 0; b < batch_n; b++) {
-            s.lrc_results[b] = result.lrc_text;
-        }
-        fprintf(stderr, "[LRC] Generated %zu bytes in %.1f ms\n",
-                result.lrc_text.size(), lrc_timer.ms());
-    } else {
-        fprintf(stderr, "[LRC] Alignment %s: %s (%.1f ms)\n",
-                result.success ? "empty" : "failed",
-                result.error.c_str(), lrc_timer.ms());
-    }
-
+    fprintf(stderr, "[LRC] Aligned %d/%d takes in %.1f ms\n", aligned, batch_n, lrc_timer.ms());
     return 0;
 }
 
@@ -1042,6 +1060,16 @@ int ace_synth_job_run_lrc(AceSynth *    ctx,
     ModelHandle dit_guard(ctx->store, dit);
 
     return ops_lrc_extract(ctx, dit, batch_n, s);
+}
+
+void ace_synth_job_words(const AceSynthJob * job, std::string * words_out, int batch_n) {
+    if (!job || !words_out) {
+        return;
+    }
+    const auto & words = job->state.word_results;
+    for (int b = 0; b < batch_n; b++) {
+        words_out[b] = (b < (int) words.size()) ? words[b] : std::string();
+    }
 }
 
 void ace_synth_job_free(AceSynthJob * job) {
