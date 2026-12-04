@@ -69,6 +69,30 @@ static std::vector<WordTimestamp> lrc_word_timestamps(const std::vector<Tok> & t
     return words;
 }
 
+// Which lyric tokens carry no sung sound: those inside a "[tag]" (the brackets
+// included) and those with no letter or digit (newlines, spaces, punctuation).
+// Bytes >= 0x80 count as letters (UTF-8 accents and other scripts).
+static std::vector<char> lrc_silent_tokens(const std::vector<std::string> & texts, int n_tokens) {
+    std::vector<char> silent(n_tokens, 1);
+    bool              in_tag = false;
+    for (int t = 0; t < n_tokens && t < (int) texts.size(); t++) {
+        bool sung = false;
+        bool tag  = in_tag;
+        for (unsigned char c : texts[t]) {
+            if (c == '[') {
+                in_tag = true;
+                tag    = true;
+            } else if (c == ']' || c == '\n') {
+                in_tag = false;
+            } else if (!in_tag && (c >= 0x80 || (c >= '0' && c <= '9') || ((c | 0x20) >= 'a' && (c | 0x20) <= 'z'))) {
+                sung = true;
+            }
+        }
+        silent[t] = (char) (tag || !sung);
+    }
+    return silent;
+}
+
 // Append s to out as a JSON string literal (quotes, backslashes and control
 // characters escaped; other bytes, UTF-8 included, copied as they are).
 static void lrc_json_string(std::string & out, const std::string & s) {

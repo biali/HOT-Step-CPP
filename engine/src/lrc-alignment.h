@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+#include "lrc-words.h"
+
 // ====================== DTW ======================
 
 // Dynamic Time Warping on a cost matrix [N, M].
@@ -41,13 +43,17 @@ static void dtw_cpu(const double * cost_matrix, int N, int M,
             float c1 = cost[idx(i - 1, j)];
             float c2 = cost[idx(i, j - 1)];
 
-            float c;
-            int   t;
-            if (c0 < c1 && c0 < c2) {
-                c = c0; t = 0;
-            } else if (c1 < c0 && c1 < c2) {
+            // The cheapest predecessor wins; ties go to the diagonal, then the token step.
+            // (The Python original takes the frame step on any c0 == c1 tie, even when it
+            // costs more. Unattended cells all hold the same value after the median
+            // suppression, so ties are everywhere and the path stuck on one token through
+            // an intro, parking the first sung line at 0:00.)
+            float c = c0;
+            int   t = 0;
+            if (c1 < c) {
                 c = c1; t = 1;
-            } else {
+            }
+            if (c2 < c) {
                 c = c2; t = 2;
             }
 
@@ -487,6 +493,17 @@ static LrcResult lrc_align(
     std::vector<float> calc_matrix(n_tokens * n_frames);
     bidirectional_consensus(attention_scores, n_heads, n_tokens, n_frames,
                             violence_level, medfilt_width, calc_matrix.data());
+
+    // Step 1b: tokens with no sung sound (newlines, punctuation, [tag] text) get a
+    // neutral score, so they can absorb intros and breaks but never pull the path:
+    // a line's closing newline often attends to the whole intro, which made the DTW
+    // place that line at the song's start.
+    const std::vector<char> silent = lrc_silent_tokens(token_texts, n_tokens);
+    for (int t = 0; t < n_tokens; t++) {
+        if (silent[t]) {
+            std::fill(calc_matrix.begin() + (size_t) t * n_frames, calc_matrix.begin() + (size_t) (t + 1) * n_frames, 0.0f);
+        }
+    }
 
     // Step 2: Token timestamps via DTW
     auto tok_stamps = token_timestamps(calc_matrix.data(), n_tokens, n_frames,

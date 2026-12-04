@@ -1,6 +1,7 @@
 // Self-check: lrc_word_timestamps groups timed BPE tokens into sung words
 // (structure tags dropped, lines counted) and lrc_words_json writes them out.
 //   make -C engine/tests test-lrc-words && ./engine/tests/test-lrc-words
+#include "lrc-alignment.h"
 #include "lrc-words.h"
 
 #include <cmath>
@@ -72,7 +73,52 @@ static void test_json() {
     }
 }
 
+static void test_silent_tokens() {
+    std::vector<std::string> t = { "[Int", "ro", " -", " bright", "]\n\n", "Ol", "he", ",", " \xc3\xa9", "\n", "x]" };
+    auto s = lrc_silent_tokens(t, (int) t.size());
+    const char want[] = { 1, 1, 1, 1, 1, 0, 0, 1, 0, 1, 0 };
+    bool ok = true;
+    for (size_t i = 0; i < t.size(); i++) {
+        ok = ok && s[i] == want[i];
+    }
+    expect(ok, "tag text, newlines and punctuation are silent; words (UTF-8 too) are sung");
+}
+
+// Index of the first frame the DTW gives token `tok`, or -1.
+static int first_frame(const std::vector<double> & cost, int n, int m, int tok) {
+    std::vector<int> ti, fj;
+    dtw_cpu(cost.data(), n, m, ti, fj);
+    for (size_t p = 0; p < ti.size(); p++) {
+        if (ti[p] == tok) {
+            return fj[p];
+        }
+    }
+    return -1;
+}
+
+static void test_dtw_neutral_row_absorbs_the_intro() {
+    // tokens: [tag (neutral 0), word, newline (neutral 0)]; the word is sung at frames 4-5 (cost -1),
+    // elsewhere it costs the unattended baseline (+0.01)
+    const int n = 3, m = 8;
+    std::vector<double> cost(n * m, 0.0);
+    for (int j = 0; j < m; j++) {
+        cost[1 * m + j] = (j == 4 || j == 5) ? -1.0 : 0.01;
+    }
+    expect(first_frame(cost, n, m, 1) == 4, "the word starts where it is sung, not at frame 0");
+}
+
+static void test_dtw_tie_takes_the_cheapest_step() {
+    // equal unattended costs everywhere: the old c0 == c1 tie rule kept token 0 on every frame
+    const int n = 2, m = 6;
+    std::vector<double> cost(n * m, 0.5);
+    cost[1 * m + 1] = -1.0;  // token 1 is sung at frame 1
+    expect(first_frame(cost, n, m, 1) == 1, "ties do not push the path off the cheapest step");
+}
+
 int main() {
+    test_silent_tokens();
+    test_dtw_neutral_row_absorbs_the_intro();
+    test_dtw_tie_takes_the_cheapest_step();
     test_words_tags_and_lines();
     test_empty();
     test_utf8_split_token();
