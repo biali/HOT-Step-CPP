@@ -20,6 +20,7 @@
 #include "sampler-repaint.h"
 #include "static-graph.h"
 #include "sampler-schedule.h"
+#include "solvers/solver-sde.h"
 
 #include <algorithm>
 #include <cmath>
@@ -1434,12 +1435,19 @@ static int dit_ggml_generate(DiTGGML *           model,
             // vt_readonly  = original velocity (preserved for read-only access)
             // vt.data()    = mutable buffer where model_fn writes results
             solver_state.step_index = step;
-            lua_call_solver_step(
-                *solver_plugin,
-                xt.data(), vt_readonly, t_curr, t_next, n_total,
-                solver_state, evaluate_velocity, vt.data(),
-                g_hotstep_params.plugin_params
-            );
+            if (solver_plugin->name == "sde") {
+                // sde.lua only carries the metadata: Lua has no Philox helper, so its
+                // step() is a plain Euler step. The re-noising lives in C++.
+                solver_sde_step(xt.data(), vt_readonly, t_curr, t_next, n_total,
+                                solver_state, evaluate_velocity, vt.data());
+            } else {
+                lua_call_solver_step(
+                    *solver_plugin,
+                    xt.data(), vt_readonly, t_curr, t_next, n_total,
+                    solver_state, evaluate_velocity, vt.data(),
+                    g_hotstep_params.plugin_params
+                );
+            }
 
             // ── DCW correction ──
             // Use the pre-solver velocity for multi-eval solvers (vt was

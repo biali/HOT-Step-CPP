@@ -1,7 +1,8 @@
 -- sde.lua: Stochastic Differential Equation Euler solver (1 NFE)
 -- Predicts x0 then re-noises with Philox random numbers.
--- Note: requires philox_randn C helper exposed to Lua.
--- Falls back to ODE Euler if no seed info available.
+-- The step itself runs in C++ (src/solvers/solver-sde.h): hot-step-sampler.h calls it
+-- instead of step() below, because Lua has no Philox helper. This file supplies the
+-- metadata; step() is the plain Euler fallback for callers without that dispatch.
 
 solver = {
     name        = "sde",
@@ -15,14 +16,8 @@ solver = {
 }
 
 function step(xt, vt, t_curr, t_prev, n)
-    -- SDE needs philox_randn which is a C helper.
-    -- For now, fall back to ODE Euler. The C++ wrapper will handle
-    -- the SDE-specific logic (philox noise injection) when it detects
-    -- this plugin is stochastic and seeds are available.
     local dt = t_curr - t_prev
     for i = 0, n - 1 do
-        local x0 = xt[i] - vt[i] * t_curr
-        -- Without philox, do deterministic ODE step
         xt[i] = xt[i] - vt[i] * dt
     end
 end
